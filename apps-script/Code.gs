@@ -17,6 +17,7 @@ const SLIDES_MIME_TYPE_ = 'application/vnd.google-apps.presentation';
 const DASHBOARD_REVISION_PREFIX_ = 'dashboard-revision:';
 const TABLE_CACHE_PREFIX_ = 'table-data:';
 const CACHE_TTL_SECONDS_ = 21600;
+const PARTNERSHIP_CHANNEL_ID_ = '1579535494394421373';
 let spreadsheetCache_ = null;
 
 function doGet(event) {
@@ -51,13 +52,23 @@ function setupBrieflyFormation() {
 
 function getConfig() {
   const props = PropertiesService.getScriptProperties();
+  let partnershipRoles = [];
+  let partnershipError = '';
+  try {
+    partnershipRoles = getPartnershipMentionRoles_();
+  } catch (error) {
+    partnershipError = error.message;
+  }
   return {
     discordReady: Boolean(
       props.getProperty('DISCORD_GUILD_ID') && props.getProperty('DISCORD_STAFF_ROLE_ID') &&
       props.getProperty('DISCORD_CLIENT_ID') &&
       props.getProperty('DISCORD_CLIENT_SECRET')
     ),
-    developmentCodes: props.getProperty('APP_ENV') === 'development' && props.getProperty('DEV_VERIFICATION_CODES') === 'true'
+    developmentCodes: props.getProperty('APP_ENV') === 'development' && props.getProperty('DEV_VERIFICATION_CODES') === 'true',
+    partnershipReady: Boolean(props.getProperty('DISCORD_PARTNERSHIP_WEBHOOK_URL')),
+    partnershipRoles,
+    partnershipError
   };
 }
 
@@ -291,7 +302,10 @@ function dashboard(token) {
     const allLessons = readTable_('Lessons');
     const progress = readTable_('Progress');
     const admin = user.role === 'admin';
-    const visibleCourses = allCourses.filter(course => admin || course.published);
+    const visibleCourses = allCourses.filter(course => admin || (
+      course.published && assignments.some(assignment =>
+        assignment.userId === user.id && assignment.courseId === course.id)
+    ));
     const courses = visibleCourses.map(course => {
       const lessons = allLessons.filter(lesson => lesson.courseId === course.id);
       const assigned = assignments.some(assignment =>
@@ -350,6 +364,113 @@ function getDashboardVersion(token) {
   });
 }
 
+function createPartnershipPost(token, input) {
+  return runSafely_(() => {
+    const user = requireUser_(token);
+    if (!/^\d{17,20}$/.test(String(user.discordId || ''))) {
+      throw new Error('La publication est réservée aux membres Staff connectés avec Discord.');
+    }
+    const props = PropertiesService.getScriptProperties();
+    const webhookUrl = props.getProperty('DISCORD_PARTNERSHIP_WEBHOOK_URL');
+    if (!webhookUrl) throw new Error('Le webhook Discord des partenariats n’est pas configuré.');
+    if (!/^https:\/\/discord\.com\/api\/webhooks\/\d{17,20}\/[A-Za-z0-9._-]{20,200}$/.test(webhookUrl)) {
+      throw new Error('DISCORD_PARTNERSHIP_WEBHOOK_URL est invalide. Créez un nouveau webhook Discord et copiez son URL complète dans les propriétés du script.');
+    }
+    if (!input || typeof input !== 'object') throw new Error('Les informations du partenariat sont invalides.');
+
+    const serverName = cleanPartnershipText_(input.serverName, 100, 'nom du serveur');
+    const promotion = cleanPartnershipText_(input.promotion, 1400, 'publicité');
+    if (serverName.length < 2) throw new Error('Le nom du serveur doit contenir au moins 2 caractères.');
+    if (promotion.length < 10) throw new Error('La publicité doit contenir au moins 10 caractères.');
+
+    const mention = typeof input.mentionRoleId === 'string' ? input.mentionRoleId : '';
+    let mentionRoleId = '';
+    if (mention === 'everyone' || mention === 'here') {
+      mentionRoleId = mention;
+    } else if (mention && mention !== 'none') {
+      const roles = getPartnershipMentionRoles_();
+      if (!roles.some(role => role.id === mention)) {
+        throw new Error('Cette mention n’est pas autorisée pour les partenariats.');
+      }
+      mentionRoleId = mention;
+    }
+    const safePromotion = escapeDiscordMentions_(promotion);
+    const content = '**Nouveau partenariat**\n\n' +
+      escapeDiscordMentions_(serverName) + '\n' +
+      safePromotion +
+      (mentionRoleId === 'everyone' ? '\n\n@everyone' :
+        mentionRoleId === 'here' ? '\n\n@here' :
+          mentionRoleId ? '\n\n<@&' + mentionRoleId + '>' : '');
+    if (content.length > 2000) throw new Error('Le message complet dépasse la limite Discord de 2 000 caractères.');
+
+    const cache = CacheService.getScriptCache();
+    const userCooldownKey = 'partnership-user:' + user.discordId;
+    const channelCooldownKey = 'partnership-channel:' + PARTNERSHIP_CHANNEL_ID_;
+    withLock_(() => {
+      if (cache.get(userCooldownKey)) throw new Error('Vous venez déjà de publier. Réessayez dans une minute.');
+      if (cache.get(channelCooldownKey)) throw new Error('Une annonce vient d’être publiée. Attendez une minute avant la suivante.');
+      cache.put(userCooldownKey, '1', 300);
+      cache.put(channelCooldownKey, '1', 60);
+    });
+
+    let response;
+    try {
+      response = UrlFetchApp.fetch(
+        webhookUrl + '?wait=true',
+        {
+          method: 'post',
+          contentType: 'application/json',
+          payload: JSON.stringify({
+            content,
+            allowed_mentions: {
+              parse: mentionRoleId === 'everyone' || mentionRoleId === 'here' ? ['everyone'] : [],
+              roles: mentionRoleId && mentionRoleId !== 'everyone' && mentionRoleId !== 'here' ? [mentionRoleId] : []
+            }
+          }),
+          muteHttpExceptions: true
+        }
+      );
+    } catch (error) {
+      const detail = error && error.message
+        ? String(error.message).replace(webhookUrl, '[URL du webhook masquée]').slice(0, 180)
+        : 'erreur réseau inconnue';
+      console.error('Partnership webhook request failed: ' + detail);
+      throw new Error('Le webhook Discord n’a pas pu être contacté : ' + detail);
+    }
+
+    const status = response.getResponseCode();
+    if (status < 200 || status >= 300) {
+      if (status < 500 && status !== 429) cache.remove(userCooldownKey);
+      if (status < 500) cache.remove(channelCooldownKey);
+      let detail = '';
+      try {
+        const data = JSON.parse(response.getContentText());
+        detail = data && typeof data.message === 'string' ? data.message.slice(0, 160) : '';
+        if (status === 429 && Number.isFinite(Number(data.retry_after))) {
+          cache.put(userCooldownKey, '1', Math.min(300, Math.max(1, Math.ceil(Number(data.retry_after)))));
+        }
+      } catch (error) {
+        detail = '';
+      }
+      throw new Error('Discord a refusé la publication (HTTP ' + status + ').' + (detail ? ' ' + detail : ''));
+    }
+    let message;
+    try {
+      message = JSON.parse(response.getContentText());
+    } catch (error) {
+      throw new Error('Discord a répondu HTTP ' + status + ', mais sa confirmation était illisible. Vérifiez le salon avant de réessayer.');
+    }
+    if (!message || typeof message.id !== 'string' || !/^\d{17,20}$/.test(message.id)) {
+      throw new Error('Discord a répondu HTTP ' + status + ', mais n’a pas confirmé la création du message.');
+    }
+    return {
+      ok: true,
+      message: 'Partenariat publié dans Discord (message ' + message.id.slice(-6) + ').',
+      messageId: message.id
+    };
+  });
+}
+
 function assignCourse(token, userId, courseId) {
   return runSafely_(() => withLock_(() => {
     const user = requireUser_(token);
@@ -383,6 +504,34 @@ function removeCourseAssignment(token, userId, courseId) {
     if (filtered.length === assignments.length) throw new Error('Cette attribution est introuvable.');
     writeTable_('Assignments', filtered);
     return { ok: true, message: 'Accès à la formation retiré.' };
+  }));
+}
+
+function deleteCourse(token, courseId) {
+  return runSafely_(() => withLock_(() => {
+    const user = requireUser_(token);
+    if (user.role !== 'admin') throw new Error('Accès réservé à l’administration.');
+    if (typeof courseId !== 'string' || !courseId) throw new Error('Formation invalide.');
+    const courses = readTable_('Courses');
+    const course = courses.find(item => item.id === courseId);
+    if (!course) throw new Error('Formation introuvable.');
+
+    const lessons = readTable_('Lessons');
+    const removedLessons = lessons.filter(lesson => lesson.courseId === courseId);
+    const remainingLessons = lessons.filter(lesson => lesson.courseId !== courseId);
+    const remainingFileIds = new Set(remainingLessons.map(lesson => lesson.fileId).filter(Boolean));
+    const fileIds = Array.from(new Set(removedLessons.map(lesson => lesson.fileId).filter(Boolean)));
+    fileIds.forEach(fileId => {
+      if (!remainingFileIds.has(fileId) && isCourseAsset_(fileId)) {
+        DriveApp.getFileById(fileId).setTrashed(true);
+      }
+    });
+
+    writeTable_('Courses', courses.filter(item => item.id !== courseId));
+    writeTable_('Lessons', remainingLessons);
+    writeTable_('Assignments', readTable_('Assignments').filter(item => item.courseId !== courseId));
+    writeTable_('Progress', readTable_('Progress').filter(item => item.courseId !== courseId));
+    return { ok: true, message: 'Formation supprimée avec ses attributions et sa progression.' };
   }));
 }
 
@@ -816,6 +965,50 @@ function isCourseAsset_(fileId) {
     return false;
   }
   return false;
+}
+
+function getPartnershipMentionRoles_() {
+  const raw = PropertiesService.getScriptProperties().getProperty('PARTNERSHIP_MENTION_ROLES');
+  if (!raw) return [];
+  if (raw.length > 5000) throw new Error('PARTNERSHIP_MENTION_ROLES est trop volumineux.');
+  let roles;
+  try {
+    roles = JSON.parse(raw);
+  } catch (error) {
+    throw new Error('PARTNERSHIP_MENTION_ROLES doit être un tableau JSON de rôles autorisés.');
+  }
+  if (!Array.isArray(roles) || roles.length > 25) {
+    throw new Error('PARTNERSHIP_MENTION_ROLES doit contenir au maximum 25 rôles.');
+  }
+  const seen = new Set();
+  return roles.map(role => {
+    if (!role || typeof role !== 'object' ||
+        typeof role.id !== 'string' || !/^\d{17,20}$/.test(role.id) ||
+        typeof role.name !== 'string') {
+      throw new Error('Chaque rôle de PARTNERSHIP_MENTION_ROLES doit avoir un nom et un ID Discord valide.');
+    }
+    if (seen.has(role.id)) throw new Error('Un même rôle apparaît plusieurs fois dans PARTNERSHIP_MENTION_ROLES.');
+    seen.add(role.id);
+    const name = cleanText_(role.name, 50);
+    if (!name) throw new Error('Chaque rôle autorisé doit avoir un nom.');
+    return { id: role.id, name };
+  });
+}
+
+function cleanPartnershipText_(value, maxLength, label) {
+  if (typeof value !== 'string') throw new Error('Le champ ' + label + ' doit être du texte.');
+  if (value.length > maxLength) {
+    throw new Error('Le champ ' + label + ' dépasse la limite de ' + maxLength + ' caractères.');
+  }
+  const text = cleanText_(value, maxLength);
+  if (/@[\u200B\u200C\u200D\uFEFF]*(?:everyone|here)\b/i.test(text)) {
+    throw new Error('Les mentions @everyone et @here ne sont pas autorisées dans ' + label + '.');
+  }
+  return text;
+}
+
+function escapeDiscordMentions_(value) {
+  return value.replace(/@/g, '@\u200B');
 }
 
 function cleanText_(value, maxLength) {

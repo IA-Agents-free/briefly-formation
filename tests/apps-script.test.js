@@ -14,7 +14,9 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
     ['DISCORD_GUILD_ID', '999999999999999999'],
     ['DISCORD_STAFF_ROLE_ID', '888888888888888888'],
     ['DISCORD_CLIENT_ID', 'test-client-id'],
-    ['DISCORD_CLIENT_SECRET', 'test-client-secret']
+    ['DISCORD_CLIENT_SECRET', 'test-client-secret'],
+    ['DISCORD_PARTNERSHIP_WEBHOOK_URL', 'https://discord.com/api/webhooks/123456789012345678/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'],
+    ['PARTNERSHIP_MENTION_ROLES', '[{"id":"777777777777777777","name":"Partenaires"}]']
   ]);
   const tabs = new Map();
   const cache = new Map();
@@ -22,6 +24,9 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   const driveFiles = new Map();
   let fileSequence = 0;
   let pendingDriveUpload = null;
+  let sentPartnershipPayload = null;
+  let partnershipHttpStatus = 200;
+  let partnershipFetchError = false;
   let oauthStateBeingProcessed = '';
   let spreadsheetOpenCount = 0;
   let spreadsheetReadCount = 0;
@@ -137,6 +142,15 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
     },
     Utilities: utilities,
     UrlFetchApp: { fetch: (url, options = {}) => {
+      if (url === properties.get('DISCORD_PARTNERSHIP_WEBHOOK_URL') + '?wait=true') {
+        assert.equal(options.method, 'post');
+        assert.equal(options.headers, undefined);
+        sentPartnershipPayload = JSON.parse(options.payload);
+        if (partnershipFetchError) throw new Error('Temporary network error');
+        return partnershipHttpStatus === 200
+          ? response(200, { id: '123456789012345678' })
+          : response(partnershipHttpStatus, { code: 50013, message: 'Missing Permissions' });
+      }
       if (url === 'https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable&fields=id,name,mimeType') {
         assert.equal(options.method, 'post');
         assert.equal(options.headers.Authorization, 'Bearer script-oauth-token');
@@ -205,6 +219,14 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../apps-script/Code.gs'), 'utf8'), context);
   const appHtml = fs.readFileSync(path.join(__dirname, '../apps-script/App.html'), 'utf8');
+  const publicHtml = fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8');
+  const logoAnimation = path.join(__dirname, '../public/assets/briefly-logo-animation.mp4');
+  assert.ok(fs.statSync(logoAnimation).size > 0);
+  assert.match(publicHtml, /briefly-logo-animation\.mp4/);
+  assert.match(publicHtml, /wave-cross/);
+  assert.match(publicHtml, /prefers-reduced-motion/);
+  assert.match(publicHtml, /briefly-intro-played/);
+  assert.match(publicHtml, /introAlreadyPlayed/);
   assert.doesNotMatch(appHtml, /Unexpected embedding origin/);
   assert.match(appHtml, /Continuer avec Discord/);
   assert.match(appHtml, /sans code ni message privé/);
@@ -214,8 +236,27 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.match(appHtml, /data-lesson-type/);
   assert.match(appHtml, /Valider mes réponses/);
   assert.match(appHtml, /getPresentationSlide/);
+  assert.match(appHtml, /Partenariats/);
+  assert.match(appHtml, /@here/);
+  assert.match(appHtml, /@everyone/);
+  assert.match(appHtml, /Publier le partenariat/);
+  assert.doesNotMatch(appHtml, /partnership-invite|name="inviteUrl"|Lien d’invitation Discord/);
+  assert.match(appHtml, /lien d’invitation directement dans la publicité/);
+  assert.match(appHtml, /id="partnership-status"/);
+  assert.match(appHtml, /showPartnershipStatus\(status,result\.error/);
+  assert.match(appHtml, /showPartnershipStatus\(status,result\.message,'success'\)/);
+  assert.match(appHtml, /Envoi de l’annonce au salon Discord/);
+  assert.match(appHtml, /Patientez, nous vous reconnectons/);
+  assert.match(appHtml, /function renderReconnect/);
+  assert.match(appHtml, /function initializeApp/);
+  assert.match(appHtml, /Connectez-vous avec Discord pour continuer/);
+  assert.doesNotMatch(appHtml, /VOTRE ESPACE DE FORMATION|Autorisez la connexion Discord/);
+  assert.match(appHtml, /catch\(error\)\{notify\(error\.message/);
+  assert.match(appHtml, /data-delete-course/);
+  assert.match(appHtml, /localStorage/);
+  assert.match(appHtml, /setInterval\(checkForUpdates,1000\)/);
+  assert.doesNotMatch(appHtml, /id="logo"/);
   assert.match(appHtml, /Les fichiers restent privés dans Google Drive/);
-  assert.match(appHtml, /setInterval\(checkForUpdates,3000\)/);
   assert.match(appHtml, /getDashboardVersion/);
   assert.match(appHtml, /withButtonBusy/);
   assert.match(appHtml, /aria-busy/);
@@ -230,7 +271,18 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.match(context.setupBrieflyFormation(), /prêt/);
   assert.equal(context.doGet().mode, 'ALLOWALL');
   assert.equal(context.getConfig().discordReady, true);
-  assert.doesNotMatch(serverCode, /DISCORD_BOT_TOKEN|sendDiscordCode_/);
+  assert.doesNotMatch(serverCode, /sendDiscordCode_/);
+  assert.match(serverCode, /getProperty\('DISCORD_PARTNERSHIP_WEBHOOK_URL'\)/);
+  assert.match(serverCode, /parse: mentionRoleId === 'everyone' \|\| mentionRoleId === 'here' \? \['everyone'\] : \[\]/);
+  assert.match(serverCode, /PARTNERSHIP_CHANNEL_ID_ = '1579535494394421373'/);
+  assert.equal(context.getConfig().partnershipReady, true);
+  assert.deepEqual(JSON.parse(JSON.stringify(context.getConfig().partnershipRoles)), [
+    { id: '777777777777777777', name: 'Partenaires' }
+  ]);
+  properties.set('PARTNERSHIP_MENTION_ROLES', 'not-json');
+  assert.equal(context.getConfig().partnershipReady, true);
+  assert.match(context.getConfig().partnershipError, /tableau JSON/);
+  properties.set('PARTNERSHIP_MENTION_ROLES', '[{"id":"777777777777777777","name":"Partenaires"}]');
   const oauthStart = context.beginDiscordOAuth();
   assert.equal(oauthStart.ok, true, oauthStart.error);
   assert.notEqual(context.beginDiscordOAuth().state, oauthStart.state);
@@ -257,6 +309,77 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.equal(context.readTable_('Codes').length, 0);
   assert.equal(context.getDiscordOAuthResult(oauthStart.state).ok, false);
   const verified = challenge;
+  const partnership = context.createPartnershipPost(verified.token, {
+    serverName: 'Serveur partenaire',
+    promotion: 'Une communauté conviviale pour partager et apprendre : https://discord.gg/example @membres.',
+    mentionRoleId: '777777777777777777'
+  });
+  assert.equal(partnership.ok, true, partnership.error);
+  assert.equal(partnership.messageId, '123456789012345678');
+  assert.match(partnership.message, /Partenariat publié dans Discord/);
+  assert.equal(sentPartnershipPayload.allowed_mentions.parse.length, 0);
+  assert.deepEqual(JSON.parse(JSON.stringify(sentPartnershipPayload.allowed_mentions.roles)), ['777777777777777777']);
+  assert.match(sentPartnershipPayload.content, /^\*\*Nouveau partenariat\*\*\n\nServeur partenaire\nUne communauté conviviale[\s\S]*https:\/\/discord\.gg\/example/);
+  assert.doesNotMatch(sentPartnershipPayload.content, /\]\(https:\/\/discord\.gg\/example\)/);
+  assert.doesNotMatch(sentPartnershipPayload.content, /\*\*Serveur :\*\*|\*\*Invitation :\*\*|\*\*Publicité :\*\*/);
+  assert.match(sentPartnershipPayload.content, /<@&777777777777777777>/);
+  assert.equal(sentPartnershipPayload.content.includes('@\u200B'), true);
+  assert.equal(context.createPartnershipPost(verified.token, {
+    serverName: 'Serveur',
+    promotion: 'Ping @everyone maintenant please'
+  }).ok, false);
+  assert.equal(context.createPartnershipPost(verified.token, {
+    serverName: 'Serveur',
+    promotion: 'Un texte suffisamment long pour cette annonce.',
+    mentionRoleId: '666666666666666666'
+  }).ok, false);
+  cache.delete('partnership-user:223456789012345678');
+  cache.delete('partnership-channel:1579535494394421373');
+  const everyonePost = context.createPartnershipPost(verified.token, {
+    serverName: 'Serveur partenaire',
+    promotion: 'Une communauté conviviale pour partager et apprendre.',
+    mentionRoleId: 'everyone'
+  });
+  assert.equal(everyonePost.ok, true, everyonePost.error);
+  assert.match(sentPartnershipPayload.content, /@everyone/);
+  assert.deepEqual(JSON.parse(JSON.stringify(sentPartnershipPayload.allowed_mentions.parse)), ['everyone']);
+  assert.equal(sentPartnershipPayload.allowed_mentions.roles.length, 0);
+  cache.delete('partnership-user:223456789012345678');
+  cache.delete('partnership-channel:1579535494394421373');
+  const herePost = context.createPartnershipPost(verified.token, {
+    serverName: 'Serveur partenaire',
+    promotion: 'Une communauté conviviale pour partager et apprendre.',
+    mentionRoleId: 'here'
+  });
+  assert.equal(herePost.ok, true, herePost.error);
+  assert.match(sentPartnershipPayload.content, /@here/);
+  assert.deepEqual(JSON.parse(JSON.stringify(sentPartnershipPayload.allowed_mentions.parse)), ['everyone']);
+  cache.delete('partnership-user:223456789012345678');
+  cache.delete('partnership-channel:1579535494394421373');
+  partnershipHttpStatus = 403;
+  const forbiddenPartnership = context.createPartnershipPost(verified.token, {
+    serverName: 'Serveur partenaire',
+    promotion: 'Une communauté conviviale pour partager et apprendre.',
+    mentionRoleId: 'everyone'
+  });
+  assert.equal(forbiddenPartnership.ok, false);
+  assert.match(forbiddenPartnership.error, /HTTP 403.*Missing Permissions/);
+  partnershipHttpStatus = 200;
+  assert.equal(context.createPartnershipPost(verified.token, {
+    serverName: 'Serveur partenaire',
+    promotion: 'Une communauté conviviale pour partager et apprendre.'
+  }).ok, true);
+  cache.delete('partnership-user:223456789012345678');
+  cache.delete('partnership-channel:1579535494394421373');
+  partnershipFetchError = true;
+  const networkError = context.createPartnershipPost(verified.token, {
+    serverName: 'Serveur partenaire',
+    promotion: 'Une communauté conviviale pour partager et apprendre.'
+  });
+  assert.equal(networkError.ok, false);
+  assert.match(networkError.error, /Temporary network error/);
+  assert.doesNotMatch(networkError.error, /abcdefghijklmnopqrstuvwxyz/);
+  partnershipFetchError = false;
   context.readTable_('Codes');
   const readsAfterCacheWarmup = spreadsheetReadCount;
   context.readTable_('Codes');
@@ -326,6 +449,8 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   });
   assert.equal(created.ok, true, created.error);
   const courseId = created.course.id;
+  assert.equal(context.dashboard(verified.token).courses.length, 0);
+  assert.equal(context.deleteCourse(verified.token, courseId).ok, false);
   const adminCourse = context.getCourseForAdmin(adminChallenge.token, courseId);
   assert.equal(adminCourse.ok, true);
   assert.equal(adminCourse.lessons.length, 4);
@@ -358,6 +483,7 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.equal(memberAssignment.username, 'Staff Member');
   assert.equal(memberAssignment.courseTitle, 'Staff générale');
   assert.equal(context.getCourse(verified.token, courseId).ok, true);
+  assert.equal(context.dashboard(verified.token).courses.length, 1);
   const memberRevisionBeforeProgress = context.getDashboardVersion(verified.token).revision;
   const secondMemberRevisionBeforeProgress = context.getDashboardVersion(secondMember.token).revision;
   const adminRevisionBeforeProgress = context.getDashboardVersion(adminChallenge.token).revision;
@@ -408,6 +534,16 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.equal(context.getCourse(verified.token, courseId).ok, false);
   assert.equal(context.assignCourse(adminChallenge.token, verified.user.id, courseId).ok, true);
   assert.equal(context.getCourse(verified.token, courseId).ok, true);
+  const deleted = context.deleteCourse(adminChallenge.token, courseId);
+  assert.equal(deleted.ok, true, deleted.error);
+  assert.equal(context.getCourse(verified.token, courseId).ok, false);
+  assert.equal(context.dashboard(verified.token).courses.length, 0);
+  assert.equal(context.readTable_('Courses').some(item => item.id === courseId), false);
+  assert.equal(context.readTable_('Lessons').some(item => item.courseId === courseId), false);
+  assert.equal(context.readTable_('Assignments').some(item => item.courseId === courseId), false);
+  assert.equal(context.readTable_('Progress').some(item => item.courseId === courseId), false);
+  assert.equal(driveFiles.get(video.fileId).trashed, true);
+  assert.equal(driveFiles.get(presentation.fileId).trashed, true);
 
   memberRoles = [];
   const noStaffStart = context.beginDiscordOAuth();
