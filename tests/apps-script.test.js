@@ -5,12 +5,15 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
-test('Apps Script account, Discord, session, and formation workflows', () => {
+test('Discord-only login, Staff verification, OTP, and formation workflows', () => {
+  const adminDiscordId = '323456789012345678';
   const properties = new Map([
     ['SPREADSHEET_ID', 'test-sheet'],
-    ['ADMIN_USERNAME', 'polo2738jiji'],
-    ['ADMIN_PASSWORD', 'a-test-admin-password'],
-    ['SESSION_SECRET', 'a-test-session-secret-that-is-longer-than-thirty-two-characters']
+    ['ADMIN_DISCORD_ID', adminDiscordId],
+    ['SESSION_SECRET', 'a-test-session-secret-that-is-longer-than-thirty-two-characters'],
+    ['DISCORD_BOT_TOKEN', 'test-token'],
+    ['DISCORD_GUILD_ID', '999999999999999999'],
+    ['DISCORD_STAFF_ROLE_ID', '888888888888888888']
   ]);
   const tabs = new Map();
   const cache = new Map();
@@ -71,8 +74,8 @@ test('Apps Script account, Discord, session, and formation workflows', () => {
     Utilities: utilities,
     UrlFetchApp: { fetch: (url, options = {}) => {
       if (url.includes('/guilds/')) {
-        const roles = url.endsWith('/' + goodDiscordId) ? [staffRoleId] : [];
-        return response(200, { roles });
+        const roles = url.endsWith('/' + goodDiscordId) || url.endsWith('/' + adminDiscordId) ? [staffRoleId] : [];
+        return response(200, { roles, user: { global_name: url.endsWith('/' + goodDiscordId) ? 'staffmember' : 'polo2738jiji' } });
       }
       if (url.endsWith('/users/@me/channels')) return response(200, { id: 'test-dm-channel' });
       if (url.endsWith('/channels/test-dm-channel/messages')) {
@@ -97,29 +100,24 @@ test('Apps Script account, Discord, session, and formation workflows', () => {
 
   assert.match(context.setupBrieflyFormation(), /prêt/);
   assert.equal(context.doGet().mode, 'ALLOWALL');
-  assert.equal(context.getConfig().discordReady, false);
-  assert.equal(context.registerAccount({ username: 'memberno', password: 'valid-test-password', discordId: noRoleDiscordId }).ok, false);
-
-  properties.set('DISCORD_BOT_TOKEN', 'test-token');
-  properties.set('DISCORD_GUILD_ID', '999999999999999999');
-  properties.set('DISCORD_STAFF_ROLE_ID', staffRoleId);
   assert.equal(context.getConfig().discordReady, true);
-  const denied = context.registerAccount({ username: 'memberno', password: 'valid-test-password', discordId: noRoleDiscordId });
+  assert.equal(context.getConfig().discordReady, true);
+  const denied = context.beginLogin({ discordId: noRoleDiscordId });
   assert.equal(denied.ok, false);
   assert.match(denied.error, /rôle Staff/);
   assert.equal(sentCode, '');
 
-  const signup = context.registerAccount({ username: 'staffmember', password: 'valid-test-password', discordId: goodDiscordId });
-  assert.equal(signup.ok, true, signup.error);
-  assert.match(signup.message, /Rôle Staff vérifié/);
+  const challenge = context.beginLogin({ discordId: goodDiscordId });
+  assert.equal(challenge.ok, true, challenge.error);
+  assert.match(challenge.message, /Rôle Staff vérifié/);
   assert.match(sentCode, /^\d{6}$/);
   const wrongCode = sentCode === '000000' ? '000001' : '000000';
-  assert.equal(context.verifySignup({ username: 'staffmember', code: wrongCode }).ok, false);
+  assert.equal(context.verifyLogin({ discordId: goodDiscordId, code: wrongCode }).ok, false);
 
-  const verified = context.verifySignup({ username: 'staffmember', code: sentCode });
+  const verified = context.verifyLogin({ discordId: goodDiscordId, code: sentCode });
   assert.equal(verified.ok, true, verified.error);
   assert.equal(verified.user.role, 'user');
-  assert.equal(context.verifySignup({ username: 'staffmember', code: sentCode }).ok, false);
+  assert.equal(context.verifyLogin({ discordId: goodDiscordId, code: sentCode }).ok, false);
 
   const unauthorized = context.reviewApplication(verified.token, 'unknown', 'accepted');
   assert.equal(unauthorized.ok, false);
@@ -127,9 +125,11 @@ test('Apps Script account, Discord, session, and formation workflows', () => {
   assert.equal(context.applyForCourse(verified.token).ok, true);
   assert.equal(context.applyForCourse(verified.token).ok, false);
 
-  const adminLogin = context.login({ username: 'polo2738jiji', password: 'a-test-admin-password' });
+  const adminChallenge = context.beginLogin({ discordId: adminDiscordId });
+  assert.equal(adminChallenge.ok, true, adminChallenge.error);
+  const adminLogin = context.verifyLogin({ discordId: adminDiscordId, code: sentCode });
   assert.equal(adminLogin.ok, true, adminLogin.error);
-  assert.equal(context.login({ username: 'polo2738jiji', password: 'wrong-password' }).ok, false);
+  assert.equal(adminLogin.user.role, 'admin');
   const adminDashboard = context.dashboard(adminLogin.token);
   assert.equal(adminDashboard.pendingCount, 1);
   assert.equal(adminDashboard.requests[0].username, 'staffmember');
@@ -139,6 +139,7 @@ test('Apps Script account, Discord, session, and formation workflows', () => {
   assert.equal(context.logout(verified.token).ok, true);
   assert.equal(context.dashboard(verified.token).ok, false);
   const persisted = JSON.stringify(Array.from(tabs.entries()).map(([name, sheet]) => [name, sheet.rows]));
-  assert.equal(persisted.includes('a-test-admin-password'), false);
   assert.equal(persisted.includes(sentCode), false);
+  assert.equal(persisted.includes('passwordHash'), false);
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../apps-script/App.html'), 'utf8'), /Créer un compte|name="password"/);
 });

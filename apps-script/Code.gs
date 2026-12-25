@@ -6,7 +6,6 @@ const TABLES_ = {
 };
 const CODE_TTL_MS_ = 10 * 60 * 1000;
 const SESSION_TTL_MS_ = 7 * 24 * 60 * 60 * 1000;
-const PASSWORD_ROUNDS_ = 12000;
 
 function doGet() {
   return HtmlService.createHtmlOutputFromFile('App')
@@ -16,10 +15,10 @@ function doGet() {
 
 function setupBrieflyFormation() {
   const props = PropertiesService.getScriptProperties();
-  const required = ['SPREADSHEET_ID', 'ADMIN_PASSWORD', 'SESSION_SECRET'];
+  const required = ['SPREADSHEET_ID', 'ADMIN_DISCORD_ID', 'SESSION_SECRET', 'DISCORD_BOT_TOKEN', 'DISCORD_GUILD_ID', 'DISCORD_STAFF_ROLE_ID'];
   const missing = required.filter(key => !props.getProperty(key));
   if (missing.length) throw new Error('Configurez les propriétés de script requises : ' + missing.join(', '));
-  if (props.getProperty('ADMIN_PASSWORD').length < 12) throw new Error('ADMIN_PASSWORD doit contenir au moins 12 caractères.');
+  if (!/^\d{17,20}$/.test(props.getProperty('ADMIN_DISCORD_ID'))) throw new Error('ADMIN_DISCORD_ID doit être un ID Discord valide.');
   if (props.getProperty('SESSION_SECRET').length < 32) throw new Error('SESSION_SECRET doit contenir au moins 32 caractères.');
   const spreadsheet = SpreadsheetApp.openById(props.getProperty('SPREADSHEET_ID'));
   Object.keys(TABLES_).forEach(name => {
@@ -27,8 +26,8 @@ function setupBrieflyFormation() {
     if (!sheet) sheet = spreadsheet.insertSheet(name);
     if (!sheet.getLastRow()) sheet.appendRow(TABLES_[name]);
   });
-  ensureAdmin_();
-  return 'Briefly Formation est prêt. Les onglets sont configurés et le compte administrateur est initialisé.';
+  ensureAdminRole_();
+  return 'Briefly Formation est prêt. Les onglets sont configurés. Connectez-vous avec l’ID Discord administrateur pour accéder à l’administration.';
 }
 
 function getConfig() {
@@ -39,45 +38,43 @@ function getConfig() {
   };
 }
 
-function registerAccount(input) {
+function beginLogin(input) {
   return runSafely_(() => {
-    const username = cleanUsername_(input && input.username);
-    const password = validatePassword_(input && input.password);
     const discordId = String(input && input.discordId || '').trim();
-    if (!username || !password || !/^\d{17,20}$/.test(discordId)) throw new Error('Vérifiez votre nom, votre mot de passe (12 caractères minimum) et votre identifiant Discord.');
+    if (!/^\d{17,20}$/.test(discordId)) throw new Error('Saisissez un identifiant Discord valide (17 à 20 chiffres).');
     const config = getConfig();
-    if (!config.discordReady && !config.developmentCodes) throw new Error('La vérification du rôle Discord n’est pas configurée. Les inscriptions sont indisponibles.');
-    if (isRateLimited_('register:' + digest_(discordId), 5, 15 * 60)) throw new Error('Trop de demandes. Réessayez dans 15 minutes.');
-    incrementRate_('register:' + digest_(discordId), 15 * 60);
+    if (!config.discordReady && !config.developmentCodes) throw new Error('La vérification Discord n’est pas configurée. La connexion est indisponible.');
+    const rateKey = 'login:' + digest_(discordId);
+    if (isRateLimited_(rateKey, 5, 15 * 60)) throw new Error('Trop de demandes de code. Réessayez dans 15 minutes.');
+    incrementRate_(rateKey, 15 * 60);
+    let displayName = discordId;
     if (config.discordReady) {
       const membership = verifyStaffRole_(discordId);
       if (membership === 'not-member') throw new Error('Cet identifiant Discord ne fait pas partie du serveur configuré.');
       if (membership === 'no-role') throw new Error('Votre compte Discord ne possède pas le rôle Staff requis.');
-      if (membership !== 'ok') throw new Error('La vérification auprès de Discord a échoué. Réessayez plus tard.');
+      if (membership.status !== 'ok') throw new Error('La vérification auprès de Discord a échoué. Réessayez plus tard.');
+      displayName = membership.displayName;
     }
-    const registration = withLock_(() => {
-      const users = readTable_('Users');
+    const challenge = withLock_(() => {
       const codes = readTable_('Codes').filter(code => code.expiresAt > Date.now());
-      if (users.some(user => user.username.toLowerCase() === username.toLowerCase() || user.discordId === discordId)
-        || codes.some(code => code.username.toLowerCase() === username.toLowerCase() || code.discordId === discordId)) {
-        throw new Error('Ce nom d’utilisateur ou cet identifiant Discord est déjà utilisé ou en attente.');
-      }
+      const existingChallenge = codes.find(code => code.discordId === discordId);
+      if (existingChallenge) throw new Error('Un code de connexion vous a déjà été envoyé. Vérifiez vos messages privés.');
       const code = randomCode_();
       const pending = {
-        id: Utilities.getUuid(), username, passwordHash: hashPassword_(password),
-        discordId, codeHash: secretDigest_(code), attempts: 0, expiresAt: Date.now() + CODE_TTL_MS_
+        id: Utilities.getUuid(), discordId, displayName,
+        codeHash: secretDigest_(code), attempts: 0, expiresAt: Date.now() + CODE_TTL_MS_
       };
       codes.push(pending);
       writeTable_('Codes', codes);
       return { pending, code };
     });
     if (config.developmentCodes && !config.discordReady) {
-      return { ok: true, message: 'Code de développement généré; aucun rôle Discord n’a été vérifié.', developmentCode: registration.code };
+      return { ok: true, message: 'Code de développement généré; aucun rôle Discord n’a été vérifié.', developmentCode: challenge.code };
     }
     try {
-      sendDiscordCode_(discordId, registration.code);
+      sendDiscordCode_(discordId, challenge.code);
     } catch (error) {
-      withLock_(() => writeTable_('Codes', readTable_('Codes').filter(item => item.id !== registration.pending.id)));
+      withLock_(() => writeTable_('Codes', readTable_('Codes').filter(item => item.id !== challenge.pending.id)));
       console.error('Discord DM failed: ' + error.message);
       throw new Error('Le bot n’a pas pu envoyer le message privé. Vérifiez sa configuration et ses autorisations.');
     }
@@ -85,54 +82,34 @@ function registerAccount(input) {
   });
 }
 
-function verifySignup(input) {
+function verifyLogin(input) {
   return runSafely_(() => withLock_(() => {
-    const username = cleanUsername_(input && input.username);
+    const discordId = String(input && input.discordId || '').trim();
     const code = String(input && input.code || '');
-    if (!username || !/^\d{6}$/.test(code)) throw new Error('Saisissez votre nom d’utilisateur et le code à 6 chiffres.');
+    if (!/^\d{17,20}$/.test(discordId) || !/^\d{6}$/.test(code)) throw new Error('Saisissez votre identifiant Discord et le code à 6 chiffres.');
     const codes = readTable_('Codes');
-    const pending = codes.find(item => item.username.toLowerCase() === username.toLowerCase());
+    const pending = codes.find(item => item.discordId === discordId);
     if (!pending || pending.expiresAt <= Date.now()) {
       writeTable_('Codes', codes.filter(item => item.expiresAt > Date.now()));
-      throw new Error('Code absent ou expiré. Recommencez l’inscription.');
+      throw new Error('Code absent ou expiré. Recommencez la connexion Discord.');
     }
     pending.attempts++;
     if (pending.attempts > 5 || !constantEqual_(pending.codeHash, secretDigest_(code))) {
       writeTable_('Codes', pending.attempts >= 5 ? codes.filter(item => item.id !== pending.id) : codes);
-      throw new Error('Code invalide. Après cinq essais, recommencez l’inscription.');
+      throw new Error('Code invalide. Après cinq essais, recommencez la connexion Discord.');
     }
     const users = readTable_('Users');
-    if (users.some(user => user.username.toLowerCase() === username.toLowerCase() || user.discordId === pending.discordId)) {
-      writeTable_('Codes', codes.filter(item => item.id !== pending.id));
-      throw new Error('Ce nom ou cet identifiant Discord est déjà associé à un compte.');
-    }
-    const user = {
-      id: Utilities.getUuid(), username: pending.username, passwordHash: pending.passwordHash,
-      discordId: pending.discordId, role: 'user', createdAt: new Date().toISOString()
+    const user = users.find(item => item.discordId === pending.discordId) || {
+      id: Utilities.getUuid(), username: pending.displayName, discordId: pending.discordId,
+      role: 'user', createdAt: new Date().toISOString()
     };
-    users.push(user);
+    user.username = pending.displayName;
+    user.role = pending.discordId === PropertiesService.getScriptProperties().getProperty('ADMIN_DISCORD_ID') ? 'admin' : 'user';
+    if (!users.some(item => item.id === user.id)) users.push(user);
     writeTable_('Users', users);
     writeTable_('Codes', codes.filter(item => item.id !== pending.id));
     const token = createSession_(user);
     return { ok: true, user: publicUser_(user), token };
-  }));
-}
-
-function login(input) {
-  return runSafely_(() => withLock_(() => {
-    const username = cleanUsername_(input && input.username);
-    const password = String(input && input.password || '').slice(0, 200);
-    if (!username || !password) throw new Error('Identifiants incorrects.');
-    const rateKey = 'login:' + digest_(username.toLowerCase());
-    if (isRateLimited_(rateKey, 10, 15 * 60)) throw new Error('Trop de tentatives. Réessayez dans 15 minutes.');
-    const users = readTable_('Users');
-    const user = users.find(item => item.username.toLowerCase() === username.toLowerCase());
-    if (!user || !verifyPassword_(user.passwordHash, password)) {
-      incrementRate_(rateKey, 15 * 60);
-      throw new Error('Identifiants incorrects.');
-    }
-    clearRate_(rateKey);
-    return { ok: true, user: publicUser_(user), token: createSession_(user) };
   }));
 }
 
@@ -192,18 +169,12 @@ function logout(token) {
   }));
 }
 
-function ensureAdmin_() {
+function ensureAdminRole_() {
   const props = PropertiesService.getScriptProperties();
-  const username = (props.getProperty('ADMIN_USERNAME') || 'polo2738jiji').trim();
-  const password = props.getProperty('ADMIN_PASSWORD');
-  if (!password || password.length < 12) throw new Error('Définissez ADMIN_PASSWORD (12 caractères minimum) dans les propriétés de script.');
-  if (readTable_('Users').some(user => user.username.toLowerCase() === username.toLowerCase())) return;
   const users = readTable_('Users');
-  users.push({
-    id: Utilities.getUuid(), username, passwordHash: hashPassword_(password),
-    discordId: '', role: 'admin', createdAt: new Date().toISOString()
-  });
-  writeTable_('Users', users);
+  const adminId = props.getProperty('ADMIN_DISCORD_ID');
+  users.forEach(user => { user.role = user.discordId === adminId ? 'admin' : 'user'; });
+  if (users.length) writeTable_('Users', users);
 }
 
 function verifyStaffRole_(discordId) {
@@ -219,7 +190,8 @@ function verifyStaffRole_(discordId) {
     if (response.getResponseCode() === 404) return 'not-member';
     if (response.getResponseCode() !== 200) return 'discord-error';
     const member = JSON.parse(response.getContentText());
-    return Array.isArray(member.roles) && member.roles.includes(roleId) ? 'ok' : 'no-role';
+    if (!Array.isArray(member.roles) || !member.roles.includes(roleId)) return 'no-role';
+    return { status: 'ok', displayName: String(member.user && (member.user.global_name || member.user.username) || discordId).slice(0, 80) };
   } catch (error) {
     console.error('Discord member lookup failed: ' + error.message);
     return 'discord-error';
@@ -305,21 +277,6 @@ function withLock_(callback) {
   }
 }
 
-function hashPassword_(password) {
-  const salt = Utilities.getUuid().replace(/-/g, '');
-  let value = salt + ':' + password;
-  for (let i = 0; i < PASSWORD_ROUNDS_; i++) value = digest_(value);
-  return salt + ':' + value;
-}
-
-function verifyPassword_(stored, password) {
-  const parts = String(stored).split(':');
-  if (parts.length !== 2) return false;
-  let value = parts[0] + ':' + password;
-  for (let i = 0; i < PASSWORD_ROUNDS_; i++) value = digest_(value);
-  return constantEqual_(parts[1], value);
-}
-
 function sessionHash_(token) {
   return secretDigest_(token);
 }
@@ -348,15 +305,6 @@ function randomCode_() {
   let digits = '';
   while (digits.length < 6) digits += Utilities.getUuid().replace(/\D/g, '');
   return digits.slice(0, 6);
-}
-
-function cleanUsername_(value) {
-  const username = typeof value === 'string' ? value.trim() : '';
-  return /^[a-zA-Z0-9_.-]{3,32}$/.test(username) ? username : '';
-}
-
-function validatePassword_(value) {
-  return typeof value === 'string' && value.length >= 12 && value.length <= 200 ? value : '';
 }
 
 function isRateLimited_(key, limit, seconds) {
