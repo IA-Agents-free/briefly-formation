@@ -28,11 +28,6 @@
   <footer><span>© 2026 Briefly Formation</span><span>Un espace pensé pour progresser.</span></footer>
   <script>
     const app = document.querySelector('#app');
-    const allowedParent = 'https://ia-agents-free.github.io';
-    if (window.top !== window.self && document.referrer && new URL(document.referrer).origin !== allowedParent) {
-      document.body.innerHTML = '<main><p>Cette application doit être ouverte depuis le site Briefly Formation.</p></main>';
-      throw new Error('Unexpected embedding origin.');
-    }
     let config = { discordReady:false, developmentCodes:false }, mode = 'login', token = sessionStorage.getItem('briefly-token') || '';
     const logoUrl = 'https://ia-agents-free.github.io/briefly-formation/assets/briefly-logo.webp';
     document.querySelectorAll('.logo,#logo').forEach(image => image.src = logoUrl);

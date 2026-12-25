@@ -92,6 +92,8 @@ test('Apps Script account, Discord, session, and formation workflows', () => {
   };
   vm.createContext(context);
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../apps-script/Code.gs'), 'utf8'), context);
+  const appHtml = fs.readFileSync(path.join(__dirname, '../apps-script/App.html'), 'utf8');
+  assert.doesNotMatch(appHtml, /Unexpected embedding origin/);
 
   assert.match(context.setupBrieflyFormation(), /prêt/);
   assert.equal(context.doGet().mode, 'ALLOWALL');
