@@ -38,7 +38,7 @@ Cette connexion évite les appels bot vers la recherche des membres et ne dépen
 1. Dans `public/app-config.js`, remplacez la valeur vide de `BRIEFLY_APP_URL` par l'URL de l'application Web Apps Script. Cette URL est publique; elle ne contient pas le jeton du bot ni les autres secrets.
 2. Poussez les fichiers du dépôt sur la branche `main`.
 3. Dans GitHub, ouvrez **Settings → Pages** et choisissez **GitHub Actions** comme source. Le workflow `.github/workflows/pages.yml` publiera automatiquement le dossier `public` à chaque mise à jour de `main`.
-4. Ouvrez l'adresse Pages affichée dans les paramètres du dépôt. L’animation du logo joue à la première visite de l’onglet, puis une vague de transition révèle l’application Apps Script. Lors d’un rechargement dans le même onglet, l’animation est ignorée et l’écran « Patientez, nous vous reconnectons… » reste affiché pendant la restauration de session.
+4. Ouvrez l'adresse Pages affichée dans les paramètres du dépôt. L’animation du logo joue à chaque ouverture et rechargement, puis une vague de transition révèle l’application Apps Script. Pendant la restauration d’une session existante, l’application indique « Patientez, nous vous reconnectons… ».
 
 GitHub Pages ne peut pas exécuter Node.js ni un serveur API. C'est pourquoi l'interface avec appels `google.script.run`, l'authentification et les intégrations Discord/Sheets sont fournies par Apps Script; Pages sert uniquement la page publique et le logo.
 

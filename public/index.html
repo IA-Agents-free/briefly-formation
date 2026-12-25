@@ -43,13 +43,6 @@
     const animation = document.querySelector('#logo-intro');
     const wave = document.querySelector('#wave');
     let introFinished = false;
-    let introAlreadyPlayed = false;
-    try {
-      introAlreadyPlayed = sessionStorage.getItem('briefly-intro-played') === 'true';
-      sessionStorage.setItem('briefly-intro-played', 'true');
-    } catch (error) {
-      console.warn('Briefly intro preference unavailable:', error);
-    }
 
     function revealApp() {
       if (introFinished) return;
@@ -71,18 +64,11 @@
       frame.title = 'Application Briefly Formation';
       frame.src = url;
       mount.appendChild(frame);
-      if (introAlreadyPlayed) {
-        intro.remove();
-        wave.remove();
-        frame.classList.add('ready');
-        mount.setAttribute('aria-busy', 'false');
-      } else {
-        animation.addEventListener('ended', revealApp, { once: true });
-        animation.addEventListener('error', revealApp, { once: true });
-        window.setTimeout(revealApp, 8000);
-        if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) revealApp();
-        else animation.play().catch(revealApp);
-      }
+      animation.addEventListener('ended', revealApp, { once: true });
+      animation.addEventListener('error', revealApp, { once: true });
+      window.setTimeout(revealApp, 8000);
+      if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) revealApp();
+      else animation.play().catch(revealApp);
     } else {
       intro.remove();
       wave.remove();

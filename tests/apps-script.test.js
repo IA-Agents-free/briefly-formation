@@ -225,8 +225,8 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.match(publicHtml, /briefly-logo-animation\.mp4/);
   assert.match(publicHtml, /wave-cross/);
   assert.match(publicHtml, /prefers-reduced-motion/);
-  assert.match(publicHtml, /briefly-intro-played/);
-  assert.match(publicHtml, /introAlreadyPlayed/);
+  assert.doesNotMatch(publicHtml, /briefly-intro-played|introAlreadyPlayed/);
+  assert.match(publicHtml, /animation\.play\(\)\.catch\(revealApp\)/);
   assert.doesNotMatch(appHtml, /Unexpected embedding origin/);
   assert.match(appHtml, /Continuer avec Discord/);
   assert.match(appHtml, /sans code ni message privé/);
