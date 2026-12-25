@@ -31,7 +31,7 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   let spreadsheetOpenCount = 0;
   let spreadsheetReadCount = 0;
   let memberRoles = ['888888888888888888'];
-  let oauthUser = { id: '223456789012345678', username: 'staffmember', global_name: 'Staff Member' };
+  let oauthUser = { id: '223456789012345678', username: 'staffmember', global_name: 'Staff Member', avatar: 'a_testavatar' };
   const staffRoleId = '888888888888888888';
 
   const utilities = {
@@ -298,6 +298,10 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.match(appHtml, /aria-busy/);
   assert.match(appHtml, /Attribuer à un membre/);
   assert.match(appHtml, /function renderStaffProgressionPanel/);
+  assert.match(appHtml, /VOTRE ESPACE STAFF/);
+  assert.match(appHtml, /alt="" referrerpolicy="no-referrer"/);
+  assert.match(appHtml, /role="progressbar"/);
+  assert.match(appHtml, /pathway-progress-fill/);
   assert.match(appHtml, /disponible dans le menu « Formations »/);
   assert.doesNotMatch(appHtml, /class="pathway-course"/);
   assert.match(appHtml, /data-open-course="\$\{escapeHtml\(course\.id\)\}">Ouvrir la formation/);
@@ -305,11 +309,49 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.match(appHtml, /name="staffStep"/);
   assert.match(appHtml, /reviewStaffProgressionRequest/);
   assert.match(appHtml, /Demandes de validation/);
-  assert.match(appHtml, /\$\{renderStaffProgressionPanel\(data\.staffProgression\)\}/);
+  assert.match(appHtml, /\$\{renderStaffProgressionPanel\(data\.staffProgression,user\)\}/);
   assert.match(appHtml, /function installWorkspaceNavigation/);
   assert.match(appHtml, /section\.classList\.toggle\('is-active',section===view\)/);
   assert.doesNotMatch(appHtml, /Demander cette formation|Demande reçue|En attente de validation/);
   assert.doesNotMatch(appHtml, /location\.reload/);
+  const pathwayFunction = appHtml.slice(
+    appHtml.indexOf('function renderStaffProgressionPanel'),
+    appHtml.indexOf('\n    function renderProgressionRequests')
+  );
+  const pathwaySteps = [
+    ['', 'Formation libre'],
+    ['staff-1', 'Staff · Catégorie 1'], ['staff-2', 'Staff · Catégorie 2'], ['staff-3', 'Staff · Catégorie 3'],
+    ['senior-1', 'Staff Supérieur · Catégorie 1'], ['senior-2', 'Staff Supérieur · Catégorie 2'], ['senior-3', 'Staff Supérieur · Catégorie 3'],
+    ['cofounder-1', 'Co-fondateur · Catégorie 1'], ['cofounder-2', 'Co-fondateur · Catégorie 2'], ['cofounder-3', 'Co-fondateur · Catégorie 3']
+  ];
+  const renderPathway = vm.runInNewContext(`${pathwayFunction}; renderStaffProgressionPanel`, {
+    STAFF_STEP_OPTIONS: pathwaySteps,
+    staffStepLabel: step => (pathwaySteps.find(([value]) => value === step) || [])[1] || '',
+    escapeHtml: value => String(value).replace(/[&<>"']/g, character => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+    })[character])
+  });
+  const pathwayHtml = renderPathway({
+    stepKey: 'senior-2',
+    stepLabel: 'Staff Supérieur · Catégorie 2',
+    complete: false,
+    pendingRequest: null,
+    course: { title: 'Formation Staff Supérieur' },
+    courseComplete: true
+  }, {
+    username: 'Staff Member',
+    avatarUrl: 'https://cdn.discordapp.com/avatars/223456789012345678/avatar.png?size=128',
+    role: 'user'
+  });
+  assert.match(pathwayHtml, /<strong>Staff Member<\/strong>/);
+  assert.match(pathwayHtml, /src="https:\/\/cdn\.discordapp\.com\/avatars/);
+  assert.match(pathwayHtml, /aria-valuenow="4"/);
+  assert.match(pathwayHtml, /aria-current="step"/);
+  assert.match(pathwayHtml, /Validation|Formation terminée/);
+  assert.match(pathwayHtml, /Staff Supérieur/);
+  assert.match(pathwayHtml, /Co-fondateur/);
+  assert.match(pathwayHtml, /Formation Staff Supérieur/);
+  assert.doesNotMatch(pathwayHtml, /staff-1|senior-2/);
   const serverCode = fs.readFileSync(path.join(__dirname, '../apps-script/Code.gs'), 'utf8');
   assert.doesNotMatch(serverCode, /members\/search/);
   assert.doesNotMatch(serverCode, /ANYONE_WITH_LINK|setSharing/);
@@ -352,7 +394,11 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.equal(challenge.username, oauthUser.global_name);
   assert.match(challenge.message, /rôle Staff a été vérifié/);
   assert.equal(challenge.user.role, 'user');
+  assert.equal(challenge.user.avatarUrl, 'https://cdn.discordapp.com/avatars/223456789012345678/a_testavatar.gif?size=128');
   assert.equal(context.dashboard(challenge.token).ok, true);
+  const storedUser = context.readTable_('Users').find(user => user.discordId === '223456789012345678');
+  assert.equal(context.publicUser_({ ...storedUser, avatarHash: 'invalid/hash' }).avatarUrl, '');
+  assert.match(serverCode, /session-auth:v3:/);
   assert.equal(context.readTable_('Codes').length, 0);
   assert.equal(context.getDiscordOAuthResult(oauthStart.state).ok, false);
   const verified = challenge;

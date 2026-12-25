@@ -186,10 +186,13 @@ function completeDiscordOAuth_(params) {
   const displayName = String(user.id) === adminId
     ? String(user.username)
     : String(user.global_name || user.username);
-  return createDiscordLoginSession_(String(user.id), String(user.username), displayName, member.roles);
+  const avatarHash = typeof user.avatar === 'string' && /^[a-zA-Z0-9_]{1,128}$/.test(user.avatar)
+    ? user.avatar
+    : '';
+  return createDiscordLoginSession_(String(user.id), String(user.username), displayName, member.roles, avatarHash);
 }
 
-function createDiscordLoginSession_(discordId, discordUsername, displayName, discordRoles) {
+function createDiscordLoginSession_(discordId, discordUsername, displayName, discordRoles, avatarHash) {
   return withLock_(() => {
     const users = readTable_('Users');
     const user = users.find(item => item.discordId === discordId) || {
@@ -197,6 +200,7 @@ function createDiscordLoginSession_(discordId, discordUsername, displayName, dis
       role: 'user', createdAt: new Date().toISOString()
     };
     user.username = displayName;
+    user.avatarHash = avatarHash || '';
     user.role = discordId === PropertiesService.getScriptProperties().getProperty('ADMIN_DISCORD_ID') ? 'admin' : 'user';
     if (!user.staffProgression) user.staffProgression = staffProgressionFromRoles_(discordRoles);
     if (!users.some(item => item.id === user.id)) users.push(user);
@@ -1166,6 +1170,7 @@ function logout(token) {
     const hash = sessionHash_(String(token || ''));
     CacheService.getScriptCache().remove('session-auth:' + hash);
     CacheService.getScriptCache().remove('session-auth:v2:' + hash);
+    CacheService.getScriptCache().remove('session-auth:v3:' + hash);
     writeTable_('Sessions', readTable_('Sessions').filter(item => item.tokenHash !== hash));
     return { ok: true };
   }));
@@ -1235,7 +1240,7 @@ function requireUser_(token) {
   if (typeof token !== 'string' || token.length < 40 || token.length > 100) throw new Error('Connexion requise.');
   const hash = sessionHash_(token);
   const cache = CacheService.getScriptCache();
-  const cacheKey = 'session-auth:v2:' + hash;
+  const cacheKey = 'session-auth:v3:' + hash;
   const cached = cache.get(cacheKey);
   if (cached) {
     const entry = JSON.parse(cached);
@@ -1260,9 +1265,17 @@ function requireUser_(token) {
 
 function publicUser_(user) {
   const progression = staffProgression_(user);
+  const avatarHash = typeof user.avatarHash === 'string' && /^[a-zA-Z0-9_]{1,128}$/.test(user.avatarHash)
+    ? user.avatarHash
+    : '';
+  const avatarUrl = avatarHash && /^\d{17,20}$/.test(String(user.discordId || ''))
+    ? 'https://cdn.discordapp.com/avatars/' + user.discordId + '/' + avatarHash +
+      (avatarHash.startsWith('a_') ? '.gif' : '.png') + '?size=128'
+    : '';
   return {
     id: user.id,
     username: user.username,
+    avatarUrl,
     role: user.role,
     staffProgression: {
       track: progression.track,
@@ -1352,7 +1365,7 @@ function cacheSession_(session, user) {
   const remainingSeconds = Math.ceil((session.expiresAt - Date.now()) / 1000);
   if (remainingSeconds <= 0) return;
   CacheService.getScriptCache().put(
-    'session-auth:v2:' + session.tokenHash,
+    'session-auth:v3:' + session.tokenHash,
     JSON.stringify({ expiresAt: session.expiresAt, user: publicUserForCache_(user) }),
     Math.min(CACHE_TTL_SECONDS_, remainingSeconds)
   );
@@ -1363,6 +1376,7 @@ function publicUserForCache_(user) {
     id: user.id,
     username: user.username,
     discordId: user.discordId,
+    avatarHash: user.avatarHash || '',
     role: user.role,
     staffProgression: staffProgression_(user)
   };
