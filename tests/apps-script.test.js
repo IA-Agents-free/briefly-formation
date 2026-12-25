@@ -247,6 +247,7 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.match(appHtml, /showPartnershipStatus\(status,result\.message,'success'\)/);
   assert.match(appHtml, /Envoi de l’annonce au salon Discord/);
   assert.match(appHtml, /Patientez, nous vous reconnectons/);
+  assert.doesNotMatch(appHtml, /Patientez, nous préparons votre espace/);
   assert.match(appHtml, /function renderReconnect/);
   assert.match(appHtml, /function initializeApp/);
   assert.match(appHtml, /Connectez-vous avec Discord pour continuer/);

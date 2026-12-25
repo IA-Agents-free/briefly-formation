@@ -26,7 +26,7 @@
   </style>
 </head>
 <body>
-  <main id="app"><section class="reconnect-stage" role="status" aria-live="polite"><span class="reconnect-spinner" aria-hidden="true"></span><p>Patientez, nous préparons votre espace…</p></section></main>
+  <main id="app"><section class="reconnect-stage" role="status" aria-live="polite"><span class="reconnect-spinner" aria-hidden="true"></span><p>Patientez, nous vous reconnectons…</p></section></main>
   <script>
     const app = document.querySelector('#app');
     function savedSessionToken(){try{return localStorage.getItem('briefly-token')||sessionStorage.getItem('briefly-token')||'';}catch(error){return sessionStorage.getItem('briefly-token')||'';}}
