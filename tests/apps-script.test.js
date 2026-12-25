@@ -298,11 +298,16 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.match(appHtml, /aria-busy/);
   assert.match(appHtml, /Attribuer à un membre/);
   assert.match(appHtml, /function renderStaffProgressionPanel/);
-  assert.match(appHtml, /VOTRE ESPACE STAFF/);
+  assert.match(appHtml, /MON COMPTE/);
   assert.match(appHtml, /alt="" referrerpolicy="no-referrer"/);
+  assert.match(appHtml, /aria-controls="staff-profile-details"/);
+  assert.match(appHtml, /function installStaffProfileToggle/);
+  assert.match(appHtml, /installStaffProfileToggle\(\);/);
+  assert.match(appHtml, /trois niveaux, avec trois catégories chacun/);
+  assert.match(appHtml, /prefers-reduced-motion:reduce/);
   assert.match(appHtml, /role="progressbar"/);
   assert.match(appHtml, /pathway-progress-fill/);
-  assert.match(appHtml, /disponible dans le menu « Formations »/);
+  assert.match(appHtml, /data-workspace-target="courses">Voir mes formations/);
   assert.doesNotMatch(appHtml, /class="pathway-course"/);
   assert.match(appHtml, /data-open-course="\$\{escapeHtml\(course\.id\)\}">Ouvrir la formation/);
   assert.match(appHtml, /id="request-progression"/);
@@ -314,6 +319,32 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.match(appHtml, /section\.classList\.toggle\('is-active',section===view\)/);
   assert.doesNotMatch(appHtml, /Demander cette formation|Demande reçue|En attente de validation/);
   assert.doesNotMatch(appHtml, /location\.reload/);
+  const toggleFunction = appHtml.slice(
+    appHtml.indexOf('function installStaffProfileToggle'),
+    appHtml.indexOf('\n    async function withButtonBusy')
+  );
+  const listeners = {};
+  const attributes = { 'aria-expanded': 'false' };
+  const profileClasses = [];
+  const profile = { classList: { toggle: (name, value) => profileClasses.push([name, value]) } };
+  const button = {
+    getAttribute: name => attributes[name],
+    setAttribute: (name, value) => { attributes[name] = value; },
+    closest: () => profile,
+    addEventListener: (type, listener) => { listeners[type] = listener; }
+  };
+  const details = { setAttribute: (name, value) => { details[name] = value; } };
+  const installToggle = vm.runInNewContext(`${toggleFunction}; installStaffProfileToggle`, {
+    document: { querySelector: selector => selector === '#staff-profile-toggle' ? button : details }
+  });
+  installToggle();
+  listeners.click();
+  assert.equal(attributes['aria-expanded'], 'true');
+  assert.equal(details['aria-hidden'], 'false');
+  listeners.click();
+  assert.equal(attributes['aria-expanded'], 'false');
+  assert.equal(details['aria-hidden'], 'true');
+  assert.deepEqual(profileClasses, [['is-open', true], ['is-open', false]]);
   const pathwayFunction = appHtml.slice(
     appHtml.indexOf('function renderStaffProgressionPanel'),
     appHtml.indexOf('\n    function renderProgressionRequests')
@@ -350,7 +381,8 @@ test('Discord-only login, Staff verification, course authoring, files, and learn
   assert.match(pathwayHtml, /Validation|Formation terminée/);
   assert.match(pathwayHtml, /Staff Supérieur/);
   assert.match(pathwayHtml, /Co-fondateur/);
-  assert.match(pathwayHtml, /Formation Staff Supérieur/);
+  assert.match(pathwayHtml, /data-workspace-target="courses">Voir mes formations/);
+  assert.doesNotMatch(pathwayHtml, /Formation Staff Supérieur/);
   assert.doesNotMatch(pathwayHtml, /staff-1|senior-2/);
   const serverCode = fs.readFileSync(path.join(__dirname, '../apps-script/Code.gs'), 'utf8');
   assert.doesNotMatch(serverCode, /members\/search/);
